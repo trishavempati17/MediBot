@@ -1,4 +1,8 @@
 import logging
+from dotenv import load_dotenv
+
+load_dotenv()
+
 logging.getLogger("transformers").setLevel(logging.ERROR)
 logging.getLogger("optimum").setLevel(logging.ERROR)
 
@@ -32,7 +36,7 @@ ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
 
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-app.secret_key = 'your_secret_key'
+app.secret_key = os.getenv('SECRET_KEY', 'dev_secret_key')
 
 # Ensure Google Cloud credentials are set for Vision API
 if not os.environ.get('GOOGLE_APPLICATION_CREDENTIALS'):
@@ -41,10 +45,10 @@ if not os.environ.get('GOOGLE_APPLICATION_CREDENTIALS'):
 # --- Database Setup (MySQL) ---
 def get_db_connection():
     return mysql.connector.connect(
-        host='localhost',
-        user='root',
-        password='1234',
-        database='medical_ai'
+        host=os.getenv('DB_HOST', 'localhost'),
+        user=os.getenv('DB_USER', 'root'),
+        password=os.getenv('DB_PASSWORD', ''),
+        database=os.getenv('DB_NAME', 'medical_ai')
     )
 
 def create_users_table():
@@ -443,7 +447,7 @@ def describe_file(filename):
     )
 
 # --- Google Maps/Places API for Clinics ---
-GOOGLE_MAPS_API_KEY = 'AIzaSyAi2zJcZ_OEEoyIvIJqg8SdrzNWlaprMZY'  # Updated with your new API key
+GOOGLE_MAPS_API_KEY = os.getenv('GOOGLE_MAPS_API_KEY')  # Updated with your new API key
 
 def find_nearby_clinics(location):
     # Use Google Places API to find clinics/hospitals near the location
