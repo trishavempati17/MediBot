@@ -1,4 +1,7 @@
 import logging
+logging.getLogger("transformers").setLevel(logging.ERROR)
+logging.getLogger("optimum").setLevel(logging.ERROR)
+
 from flask import Flask, render_template, request, redirect, url_for, send_from_directory, flash, session, jsonify
 from werkzeug.utils import secure_filename
 from PIL import Image
@@ -30,6 +33,10 @@ ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 app.secret_key = 'your_secret_key'
+
+# Ensure Google Cloud credentials are set for Vision API
+if not os.environ.get('GOOGLE_APPLICATION_CREDENTIALS'):
+    os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = os.path.abspath('gcloud-vision-key.json')
 
 # --- Database Setup (MySQL) ---
 def get_db_connection():
@@ -135,7 +142,7 @@ def upload_file():
         if file and allowed_file(file.filename):
             filename = secure_filename(file.filename)
             file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
-            return redirect(url_for('medicine_summary', filename=filename))
+            return redirect(url_for('describe_file', filename=filename))
     return render_template('index.html')
 
 @app.route('/uploads/<filename>')
@@ -217,7 +224,8 @@ def check_symptoms(symptoms):
             'Sumatriptan (for migraines, prescription only)'
         ])
     if 'cold' in symptoms:
-        descriptions.append('A common cold is a viral infection of your nose and throat. It usually resolves on its own. Symptoms include runny nose, sneezing, and mild fever.')
+        if not any('A common cold is a viral infection' in d for d in descriptions):
+            descriptions.append('A common cold is a viral infection of your nose and throat. It usually resolves on its own. Symptoms include runny nose, sneezing, and mild fever.')
         tips.extend([
             'Rest and drink plenty of fluids.',
             'Use saline nasal drops for congestion.',
@@ -309,6 +317,47 @@ def check_symptoms(symptoms):
             'Inhalers (for asthma, consult doctor)',
             'Bronchodilators (consult doctor)'
         ])
+    if 'runny nose' in symptoms:
+        descriptions.append('A runny nose is a discharge of mucus from the nostrils, often caused by colds, allergies, or irritants. It is usually harmless but can be bothersome.')
+        tips.extend([
+            'Gently blow your nose to clear mucus.',
+            'Use saline nasal drops or sprays.',
+            'Stay hydrated and drink warm fluids.',
+            'Use a humidifier to keep air moist.',
+            'Avoid irritants like smoke and strong odors.',
+            'Consult a doctor if runny nose persists for more than 10 days or is accompanied by high fever.'
+        ])
+        medicines.extend([
+            'Cetirizine (antihistamine, consult doctor)',
+            'Loratadine (antihistamine, consult doctor)',
+            'Decongestant nasal spray (short-term use, consult doctor)'
+        ])
+    if 'cold body' in symptoms:
+        descriptions.append('Feeling cold or chills can be a response to fever, infection, or low body temperature. Persistent chills may require medical attention.')
+        tips.extend([
+            'Dress warmly and use blankets.',
+            'Drink warm fluids.',
+            'Monitor your temperature for fever.',
+            'Rest and avoid sudden temperature changes.',
+            'Consult a doctor if chills are severe or persistent.'
+        ])
+        medicines.extend([
+            'Paracetamol (for fever, consult doctor)',
+            'ORS (if dehydrated, consult doctor)'
+        ])
+    if 'heart pain' in symptoms or 'chest pain' in symptoms:
+        descriptions.append('Heart pain or chest pain can be a sign of a serious condition such as a heart attack. Seek immediate medical attention if pain is severe, sudden, or accompanied by shortness of breath, sweating, or nausea.')
+        tips.extend([
+            'Sit down and rest immediately.',
+            'Loosen tight clothing.',
+            'Call emergency services if pain is severe or lasts more than a few minutes.',
+            'Do not ignore chest pain, especially if you have risk factors for heart disease.'
+        ])
+        medicines.extend([
+            'Aspirin (chewable, only if recommended by a doctor in emergency)',
+            'Nitroglycerin (if prescribed by doctor)',
+            'Betaloc (metoprolol, only if prescribed by doctor)'
+        ])
     if not tips:
         descriptions.append('No specific symptoms detected. Maintain a healthy lifestyle and consult a doctor for any health concerns.')
         tips.append('Maintain a healthy diet and get enough sleep.')
@@ -321,6 +370,7 @@ def check_symptoms(symptoms):
 def describe_file(filename):
     filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
     text = extract_text_from_file(filepath)
+    print("[DEBUG] OCR Extracted Text:\n", text)
     # Dynamically set max_length for summarizer based on input length
     if text:
         input_length = len(text.split())
@@ -333,6 +383,38 @@ def describe_file(filename):
         description = summarizer(text, max_length=max_length, min_length=min_length, do_sample=False)[0]['summary_text']
     else:
         description = 'No readable text found.'
+
+    # --- Medicine Extraction and Knowledge Base Lookup ---
+    medicines_found = extract_medicines_from_text(text) if text else []
+    print("[DEBUG] Medicines Detected:", medicines_found)
+    # Fallback: If no medicines detected, try direct match from OCR words
+    if not medicines_found and text:
+        words = [w.strip().lower() for w in re.findall(r'\b\w+\b', text)]
+        kb_keys = set(medicine_knowledge_base.keys())
+        for word in words:
+            if word in kb_keys and word not in medicines_found:
+                medicines_found.append(word)
+        print("[DEBUG] Fallback Medicines Detected:", medicines_found)
+    medicine_infos = []
+    for med in medicines_found:
+        med_key = med.lower()
+        info = medicine_knowledge_base.get(med_key)
+        if info:
+            medicine_infos.append({
+                'name': med,
+                'use': info['use'],
+                'summary': info['summary']
+            })
+        else:
+            # Fallback: Ask AI if not in knowledge base
+            ai_response = local_qa(f"What is {med} used for?")[0]['generated_text']
+            medicine_infos.append({
+                'name': med,
+                'use': ['Not found in knowledge base.'],
+                'summary': ai_response
+            })
+
+
     symptom_descriptions = []
     health_tips = []
     medicines = []
@@ -343,12 +425,22 @@ def describe_file(filename):
         user_location = request.form.get('location', '')
         symptom_descriptions, health_tips, medicines = check_symptoms(symptoms)
         clinics = find_nearby_clinics(user_location)
-    # If GET and user_location is not set, try to get from query param or default
     elif request.method == 'GET':
         user_location = request.args.get('location', '')
         if user_location:
             clinics = find_nearby_clinics(user_location)
-    return render_template('description.html', filename=filename, description=description, symptom_descriptions=symptom_descriptions, health_tips=health_tips, medicines=medicines, clinics=clinics, user_location=user_location, api_key=GOOGLE_MAPS_API_KEY)
+    return render_template(
+        'medicine_summary.html',
+        filename=filename,
+        description=description,
+        medicine_infos=medicine_infos,
+        symptom_descriptions=symptom_descriptions,
+        health_tips=health_tips,
+        medicines=medicines,
+        clinics=clinics,
+        user_location=user_location,
+        api_key=GOOGLE_MAPS_API_KEY
+    )
 
 # --- Google Maps/Places API for Clinics ---
 GOOGLE_MAPS_API_KEY = 'AIzaSyAi2zJcZ_OEEoyIvIJqg8SdrzNWlaprMZY'  # Updated with your new API key
@@ -453,158 +545,33 @@ def get_fast_pipeline():
 
 local_qa = get_fast_pipeline()
 
-def ask_ai_about_medicine(medicine_name):
-    prompt = (
-        f"What is {medicine_name}? What is it used for? "
-        "List at least 7 different uses in bullet points (each bullet should be a unique use, not a rewording), and then give a very detailed summary (at least 7 sentences, avoid repeating the bullet points) on separate lines."
+# --- Medicine Knowledge Base ---
+from medicine_knowledge_base import medicine_knowledge_base
+@app.route('/description', methods=['GET', 'POST'])
+def description():
+    clinics = []
+    symptom_descriptions = []
+    health_tips = []
+    medicines = []
+    user_location = ''
+    if request.method == 'POST':
+        symptoms = request.form.get('symptoms', '')
+        user_location = request.form.get('location', '')
+        symptom_descriptions, health_tips, medicines = check_symptoms(symptoms)
+        clinics = find_nearby_clinics(user_location)
+    elif request.method == 'GET':
+        user_location = request.args.get('location', '')
+        if user_location:
+            clinics = find_nearby_clinics(user_location)
+    return render_template(
+        'description.html',
+        clinics=clinics,
+        symptom_descriptions=symptom_descriptions,
+        health_tips=health_tips,
+        medicines=medicines,
+        user_location=user_location,
+        api_key=GOOGLE_MAPS_API_KEY
     )
-    # logging.info(f"[LOCAL HF] Prompt: {prompt}")
-    try:
-        result = local_qa(prompt, max_new_tokens=768)  # Further increased max_new_tokens for even longer answers
-        answer = result[0]['generated_text']
-        # logging.info(f"[LOCAL HF] Answer: {answer}")
-        # Try to split into uses (bullets) and summary
-        lines = [line.strip() for line in answer.split('\n') if line.strip()]
-        uses = []
-        summary_lines = []
-        in_bullets = False
-        for line in lines:
-            if line.startswith('-') or line.startswith('•'):
-                uses.append(line)
-                in_bullets = True
-            elif in_bullets and (line.startswith('-') or line.startswith('•')):
-                uses.append(line)
-            elif in_bullets and not (line.startswith('-') or line.startswith('•')):
-                summary_lines.append(line)
-            elif not in_bullets and (line.lower().startswith('use:') or line.lower().startswith('uses:')):
-                in_bullets = True
-            elif not in_bullets:
-                summary_lines.append(line)
-        # If no bullets detected, try to split by 'Use:' or 'Summary:'
-        if not uses:
-            if 'use:' in answer.lower() and 'summary:' in answer.lower():
-                parts = re.split(r'(?i)summary:', answer, maxsplit=1)
-                uses_part = parts[0].replace('Use:', '').replace('Uses:', '').strip()
-                uses = [f"- {u.strip()}" for u in uses_part.split('.') if u.strip()]
-                summary = parts[1].strip() if len(parts) > 1 else ''
-            else:
-                uses = [answer.strip()]
-                summary = ''
-        else:
-            summary = '\n'.join(summary_lines).strip()
-        return {'use': uses, 'summary': summary}
-    except Exception as e:
-        logging.error(f"[LOCAL HF] Error for {medicine_name}: {e}")
-        return {'use': ['No info'], 'summary': 'No summary', 'error': str(e)}
 
-@app.route('/medicine_summary/<filename>')
-def medicine_summary(filename):
-    # Extract text from the uploaded file
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    text = extract_text_from_file(filepath)
-    # Use NER to extract medicine names (fallback to filtered n-grams if none found)
-    medicines = extract_medicines_from_text(text)
-    if not medicines:
-        import re
-        # Replace newlines and commas with spaces, then remove other non-alphanumeric chars
-        norm_text = re.sub(r'[\n,]', ' ', text.lower())
-        norm_text = re.sub(r'[^a-zA-Z0-9\s]', ' ', norm_text)
-        words = norm_text.split()
-        ngrams = set()
-        for n in range(1, 4):
-            for i in range(len(words) - n + 1):
-                ngram = ' '.join(words[i:i + n])
-                # Only consider n-grams that look like medicine names (start with uppercase or are long enough)
-                if (ngram and (ngram[0].isupper() or len(ngram) > 5)):
-                    ngrams.add(ngram.strip())
-        # Remove common stopwords, newlines, and commas
-        stopwords = set([
-            'and', 'or', 'the', 'for', 'with', 'to', 'of', 'in', 'on', 'by', 'is', 'a', 'an', 'as', 'at', 'from',
-            'that', 'this', 'it', 'be', 'are', 'was', 'were', 'has', 'have', 'had', 'not', 'but', 'if', 'then', 'so',
-            'do', 'does', 'did', 'can', 'will', 'would', 'should', 'may', 'might', 'must', 'could', '', '\n', ',',
-        ])
-        medicines = [ng for ng in ngrams if ng not in stopwords and len(ng) > 2]
-    med_infos = []
-    for med in medicines:
-        try:
-            ai_response = ask_ai_about_medicine(med)
-        except Exception as e:
-            logging.error(f"Error querying OpenAI for {med}: {e}")
-            ai_response = {'error': str(e)}
-        # Show the raw AI response for debugging
-        content = str(ai_response)
-        med_infos.append({'name': med.title(), 'ai_response': content})
-    return render_template('medicine_summary.html', filename=filename, medicine_infos=med_infos)
-
-# Set OpenAI API key for the project
-import openai
-openai.api_key = os.environ.get("OPENAI_API_KEY")
-
-# --- Google Cloud Vision API Setup ---
-os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = r'C:\Users\cmsh8\medical-ai-assistant\gcloud-vision-key.json'
-
-# --- Enhanced Text Extraction with Google Cloud Vision ---
-def extract_text_with_vision(filepath):
-    client = vision.ImageAnnotatorClient()
-    with open(filepath, 'rb') as image_file:
-        content = image_file.read()
-    image = vision.Image(content=content)
-    response = client.text_detection(image=image)
-    texts = response.text_annotations
-    if not texts:
-        return ''
-    # Combine all parts of the detected text
-    full_text = ' '.join([text.description for text in texts])
-    return full_text
-
-# --- Update extract_text_from_file to use Google Vision API if needed ---
-def extract_text_from_file(filepath, use_google_vision=False):
-    ext = filepath.rsplit('.', 1)[1].lower()
-    text = ''
-    if ext in ['png', 'jpg', 'jpeg']:
-        client = vision.ImageAnnotatorClient()
-        with io.open(filepath, 'rb') as image_file:
-            content = image_file.read()
-        image = vision.Image(content=content)
-        response = client.text_detection(image=image)
-        texts = response.text_annotations
-        if texts:
-            text = texts[0].description
-        # If low confidence in OCR result, fallback to Google Vision API
-        if use_google_vision and len(text) < 10:
-            text = extract_text_with_vision(filepath)
-    elif ext == 'pdf':
-        doc = fitz.open(filepath)
-        for page in doc:
-            text += page.get_text()
-    return text
-
-@app.route('/prescription', methods=['POST'])
-def handle_prescription():
-    file = request.files.get('file')
-    if not file or not allowed_file(file.filename):
-        return jsonify({'error': 'Invalid file'}), 400
-    filename = secure_filename(file.filename)
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    file.save(filepath)
-    # OCR: Extract text from image/pdf using Google Vision API
-    text = extract_text_from_file(filepath, use_google_vision=True)
-    # Extract medicine names
-    medicines = extract_medicines_from_text(text)
-    medicine_infos = []
-    for med in medicines:
-        # Always ask OpenAI, do not check the knowledge base
-        ai_response = ask_ai_about_medicine(med)
-        info = {
-            'use': ai_response.get('use', 'No info'),
-            'summary': ai_response.get('summary', 'No summary'),
-            'ai_response': ai_response  # Include full AI response for display
-        }
-        medicine_infos.append({'name': med, **info})
-    return jsonify({'medicines': medicine_infos})
-
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.WARNING)
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     app.run(debug=True)

@@ -26,21 +26,25 @@
         <div class="mb-3">
             <strong>File:</strong> <a href="{{ url_for('uploaded_file', filename=filename) }}" target="_blank">{{ filename }}</a>
         </div>
+        <div class="mb-3">
+            <strong>Extracted Summary:</strong> {{ description }}
+        </div>
+
         {% if medicine_infos and medicine_infos|length > 0 %}
         <div class="med-list">
+            <h3>Detected Medicines</h3>
             <ul class="list-group">
             {% for med in medicine_infos %}
                 <li class="list-group-item">
-                    <h5>{{ med.name }}</h5>
-                    <div><strong>AI Response:</strong>
-                        <div class="alert alert-info" style="white-space: pre-line;">
-                            {% if med.ai_response %}
-                                {{ med.ai_response }}
-                            {% else %}
-                                <em>No summary available from AI.</em>
-                            {% endif %}
-                        </div>
+                    <h5>{{ med.name|capitalize }}</h5>
+                    <div><strong>Uses:</strong>
+                        <ul>
+                        {% for use in med.use %}
+                            <li>{{ use }}</li>
+                        {% endfor %}
+                        </ul>
                     </div>
+                    <div><strong>Summary:</strong> {{ med.summary }}</div>
                 </li>
             {% endfor %}
             </ul>
@@ -48,9 +52,54 @@
         {% else %}
         <div class="alert alert-warning">No medicines detected in the image.</div>
         {% endif %}
+
+        {% if symptom_descriptions and symptom_descriptions|length > 0 %}
+        <div class="mt-4">
+            <h3>Symptom Descriptions</h3>
+            <ul class="list-group">
+            {% for desc in symptom_descriptions %}
+                <li class="list-group-item">{{ desc }}</li>
+            {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        {% if health_tips and health_tips|length > 0 %}
+        <div class="mt-4">
+            <h3>Health Tips</h3>
+            <ul class="list-group">
+            {% for tip in health_tips %}
+                <li class="list-group-item">{{ tip }}</li>
+            {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        {% if medicines and medicines|length > 0 %}
+        <div class="mt-4">
+            <h3>Suggested Medicines</h3>
+            <ul class="list-group">
+            {% for med in medicines %}
+                <li class="list-group-item">{{ med }}</li>
+            {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        {% if clinics and clinics|length > 0 %}
+        <div class="mt-4">
+            <h3>Nearby Clinics</h3>
+            <ul class="list-group">
+            {% for clinic in clinics %}
+                <li class="list-group-item">{{ clinic.name }} - {{ clinic.address }}</li>
+            {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
         <a href="/" class="btn btn-secondary mt-4">Upload Another</a>
         <div class="mt-4 text-center">
-            <a href="{{ url_for('describe_file', filename=filename) }}" class="btn btn-primary">Go to Symptom Checker</a>
+            <a href="/description" class="btn btn-primary">Go to Symptom Checker</a>
         </div>
     </div>
 </div>
